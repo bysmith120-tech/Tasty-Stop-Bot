@@ -7,7 +7,7 @@ Daily loss limit enforcer for tastytrade.
 - Resets automatically at the start of the next ET trading day.
 
 pip install tastytrade
-Run it somewhere always-on (VPS / Raspberry Pi). Test with IS_TEST=True first.
+Run it somewhere always-on (VPS / Raspberry Pi). Test with IS_TEST = False first.
 """
 import json
 import time

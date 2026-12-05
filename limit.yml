@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read                 # least privilege: the job cannot write to the repo
+  contents: read
 
 concurrency:
-  group: daily-loss-limit        # never run two copies at once
+  group: daily-loss-limit
   cancel-in-progress: false
 
 jobs:

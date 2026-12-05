@@ -1,19 +1,33 @@
 name: daily-loss-limit
+
 on:
   schedule:
     - cron: "0 14 * * 1-5"
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-loss-limit
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install tastytrade
+      - run: pip install tastytrade==13.2.3
       - run: python daily_loss_limit.py
         env:
           TT_SECRET: ${{ secrets.TT_SECRET }}
           TT_REFRESH: ${{ secrets.TT_REFRESH }}
+          LOSS_LIMIT_USD: ${{ secrets.LOSS_LIMIT_USD }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}

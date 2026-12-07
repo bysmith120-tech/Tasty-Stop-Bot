@@ -12,8 +12,10 @@ Required env vars: TT_SECRET, TT_REFRESH, LOSS_LIMIT_USD, TT_ACCOUNT
   Every other account (e.g. your IRA) is never read or touched.
 Optional: DTE_CLOSE (default 21; 0 = off): options opened with MORE than this many days to expiry
           are closed (market orders) once they reach it. Runs once a day at DTE_CLOSE_TIME ET.
-          EXCLUDE_UNDERLYINGS (comma list, e.g. NVDA,XLF,GOOGL): positions already open at the
-          start of the day on these tickers do NOT count toward the daily loss limit,
+          EXCLUDE_DTE (default 2): UNREALIZED P&L of options with MORE than this many days to
+          expiry does not count toward the daily loss limit. Realized losses always count.
+          EXCLUDE_UNDERLYINGS (comma list, e.g. NVDA,XLF,GOOGL): unrealized P&L on these
+          tickers (any expiry) is excluded the same way,
           FLATTEN_SKIP_DTE (default 21): with AUTO_FLATTEN on, options expiring more than this
           many days out are never closed,
           AUTO_FLATTEN=1 (also close positions on breach; default is lockout only),
@@ -48,6 +50,7 @@ IS_TEST = os.environ.get("TT_SANDBOX", "0") == "1"
 PROVIDER_SECRET = os.environ["TT_SECRET"]
 REFRESH_TOKEN = os.environ["TT_REFRESH"]
 ACCOUNT_NUMBER = os.environ["TT_ACCOUNT"].strip()
+EXCLUDE_DTE = int(os.environ.get("EXCLUDE_DTE", "").strip() or 2)
 EXCLUDE = {x.strip().upper() for x in os.environ.get("EXCLUDE_UNDERLYINGS", "").split(",") if x.strip()}
 DTE_CLOSE = int(os.environ.get("DTE_CLOSE", "").strip() or 21)
 DTE_CLOSE_TIME = dt.time(15, 0)   # ET, once per day
@@ -125,37 +128,37 @@ def _mark(p):
     return None if m is None else Decimal(str(m))
 
 
-async def excluded_positions(session, account, start_of_day=False) -> dict:
-    """Marks of positions on excluded underlyings (carried / long-term).
-    start_of_day=True uses the previous close as the mark."""
-    if not EXCLUDE:
-        return {}
-    out = {}
-    for p in await account.get_positions(session, include_marks=True):
-        if p.quantity and (p.underlying_symbol or p.symbol).upper() in EXCLUDE:
-            m = _mark(p)
-            if start_of_day and p.close_price is not None:
-                m = Decimal(str(p.close_price))
-            if m is not None:
-                out[p.symbol] = {
-                    "qty": str(_signed_qty(p)),
-                    "mark": str(m),
-                    "mult": str(p.multiplier or 1),
-                }
-    return out
+_DTE_CACHE = {}
 
 
-def carried_change(start_snap: dict, now_snap: dict, last: dict) -> Decimal:
-    """P&L change of the carried positions since the start of day (passive moves only).
-    If a carried position was closed, its last observed change is kept."""
+async def is_excluded(session, p) -> bool:
+    """True if this position's UNREALIZED P&L should not count toward the daily limit."""
+    if (p.underlying_symbol or p.symbol).upper() in EXCLUDE:
+        return True
+    if "Option" not in str(p.instrument_type):
+        return False
+    key = (p.symbol, today_et())
+    if key not in _DTE_CACHE:
+        _DTE_CACHE[key] = await days_to_expiry(session, p)
+    d = _DTE_CACHE[key]
+    return d is not None and d > EXCLUDE_DTE
+
+
+async def excluded_unrealized(session, account) -> Decimal:
+    """Unrealized P&L today of excluded positions: qty * (mark - starting price) * multiplier.
+    Starting price = entry price if opened today, else the previous close. Positions that
+    have been closed drop out automatically, so their realized result counts."""
+    today = dt.datetime.now(ET).date()
     total = Decimal(0)
-    for sym, st in start_snap.items():
-        if sym in now_snap:
-            d = Decimal(st["qty"]) * (Decimal(now_snap[sym]["mark"]) - Decimal(st["mark"])) * Decimal(st["mult"])
-            last[sym] = d
-        else:
-            d = last.get(sym, Decimal(0))
-        total += d
+    for p in await account.get_positions(session, include_marks=True):
+        if not p.quantity or not await is_excluded(session, p):
+            continue
+        mark = _mark(p)
+        opened_today = bool(p.created_at) and p.created_at.astimezone(ET).date() == today
+        start = p.average_open_price if opened_today else p.close_price
+        if mark is None or start is None:
+            continue
+        total += _signed_qty(p) * (mark - Decimal(str(start))) * Decimal(str(p.multiplier or 1))
     return total
 
 
@@ -171,7 +174,6 @@ async def load_state(session, account) -> dict:
     s = {
         "date": today_et(),
         "start_nlv": str(await baseline_nlv(session, account)),
-        "carried": await excluded_positions(session, account, start_of_day=True),
         "locked": False,
         "flattened": False,
     }
@@ -309,7 +311,6 @@ async def main():
     state = await load_state(session, account)
     start = Decimal(state["start_nlv"])
     last_beat = time.time()
-    last_carried = {}
     t0 = time.time()
 
     while dt.datetime.now(ET).time() < END_ET and time.time() - t0 < MAX_RUN_SECONDS:
@@ -323,9 +324,7 @@ async def main():
                 last_login = time.time()
 
             pnl = await get_nlv(session, account) - start
-            if EXCLUDE and state.get("carried"):
-                now_snap = await excluded_positions(session, account)
-                pnl -= carried_change(state["carried"], now_snap, last_carried)
+            pnl -= await excluded_unrealized(session, account)
 
             if time.time() - last_beat > HEARTBEAT_SECONDS:
                 log("alive")

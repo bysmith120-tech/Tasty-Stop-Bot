@@ -32,6 +32,7 @@ jobs:
           LOSS_LIMIT_USD: ${{ secrets.LOSS_LIMIT_USD }}
           TT_ACCOUNT: ${{ secrets.TT_ACCOUNT }}
           EXCLUDE_UNDERLYINGS: ${{ secrets.EXCLUDE_UNDERLYINGS }}
+          EXCLUDE_DTE: ${{ vars.EXCLUDE_DTE }}
           FLATTEN_SKIP_DTE: ${{ vars.FLATTEN_SKIP_DTE }}
           DTE_CLOSE: ${{ vars.DTE_CLOSE }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
